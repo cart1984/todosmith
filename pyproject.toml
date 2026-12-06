@@ -1,0 +1,49 @@
+[project]
+name = "todosmith"
+version = "0.1.0"
+description = "A to-do list in one Markdown file, with a web app for your phone and browser and an MCP server (mcplate) for your agents."
+readme = "README.md"
+authors = [{ name = "cart1984" }]
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+dependencies = [
+    "anyio>=4",
+    "mcp>=2.3.0",
+    "starlette>=1",
+    "uvicorn>=0.30",
+]
+
+[project.scripts]
+todosmith = "todosmith.cli:main"
+mcplate = "todosmith.cli:mcplate_main"
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "httpx>=0.28",
+    "pyright>=1.1.414",
+    "pytest>=9.2.0",
+    "pytest-playwright>=0.10.0",
+    "ruff>=0.17.3",
+]
+
+[tool.ruff]
+line-length = 120
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
+
+[tool.pyright]
+include = ["src", "tests"]
+pythonVersion = "3.12"
+typeCheckingMode = "standard"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra -m 'not browser'"  # the browser tests: `pytest -m browser`
+markers = ["browser: drives the web app in Chromium (Playwright); run with `pytest -m browser`"]

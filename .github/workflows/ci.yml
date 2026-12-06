@@ -1,0 +1,108 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]  # every branch: a commit must pass CI before it can go onto main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.12", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - run: uv sync --locked
+      - run: uv run ruff check
+      - run: uv run ruff format --check
+      - run: uv run pyright
+      - run: uv run pytest
+
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.14"
+      - run: uv sync --locked
+      - run: uv run playwright install --with-deps chromium
+      - run: uv run pytest -m browser --tracing retain-on-failure
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-traces
+          path: test-results/
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Settings for the compose stack, and a list folder the container (uid 1000) can write
+        run: |
+          mkdir -p "$RUNNER_TEMP/todo" && sudo chown 1000:1000 "$RUNNER_TEMP/todo"
+          {
+            echo "TODOSMITH_DATA_DIR=$RUNNER_TEMP/todo"
+            echo "TODOSMITH_TOKEN=$(openssl rand -hex 32)"
+            echo "TODOSMITH_BIND=127.0.0.1"
+            echo "TZ=America/New_York"
+          } > .env
+      - run: docker compose config --quiet
+      - run: docker compose build
+      - run: docker compose run --rm todosmith --version
+      - run: docker compose run --rm todosmith init
+      - run: docker compose up -d
+      - name: Healthy, the API needs the token, a change is committed
+        run: |
+          set -a; . ./.env; set +a
+          for i in $(seq 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8769/healthz || true)
+            [ "$code" = 200 ] && break
+            sleep 2
+          done
+          test "$code" = 200
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8769/api/list)" = 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8769/mcp)" = 401
+          curl -sf -H "Authorization: Bearer $TODOSMITH_TOKEN" -H "Content-Type: application/json" \
+            -d '{"text": "From CI"}' http://127.0.0.1:8769/api/add
+          sudo git -C "$RUNNER_TEMP/todo" log --format=%s | grep -qx 'add: "From CI" to This week'
+      - name: The container is locked down as compose.yaml says
+        run: |
+          id=$(docker compose ps -q todosmith)
+          test "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$id")" = true
+          test "$(docker inspect -f '{{json .HostConfig.CapDrop}}' "$id")" = '["ALL"]'
+          docker inspect -f '{{json .HostConfig.SecurityOpt}}' "$id" | grep -q 'no-new-privileges:true'
+          test "$(docker inspect -f '{{.Config.User}}' "$id")" = todosmith
+          test "$(docker inspect -f '{{json .HostConfig.PortBindings}}' "$id")" = '{"8769/tcp":[{"HostIp":"127.0.0.1","HostPort":"8769"}]}'
+          if docker compose exec -T todosmith touch /app/x; then echo "the root file system is writable"; exit 1; fi
+      - if: always()
+        run: docker compose logs && docker compose down
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # The one check the ruleset on main requires: green only if every job above passed. List each new job in `needs`.
+  # It always runs, because a skipped required check would count as passed.
+  ci-ok:
+    if: always()
+    needs: [test, browser, docker, secrets]
+    runs-on: ubuntu-latest
+    steps:
+      - name: All jobs passed
+        run: |
+          echo '${{ toJSON(needs) }}'
+          test "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}" = "false"

@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f6f4f1" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#1b1a19" media="(prefers-color-scheme: dark)">
+  <title>To-do</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="stylesheet" href="app.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <div id="signin" class="signin" hidden>
+    <form id="signin-form" class="signin-card">
+      <h1>To-do</h1>
+      <p>Sign in with the list's token. This device stays signed in.</p>
+      <label for="token" class="visually-hidden">Token</label>
+      <input id="token" type="password" autocomplete="current-password" placeholder="Token" required>
+      <button type="submit" class="primary">Sign in</button>
+      <p id="signin-error" class="error" role="alert"></p>
+    </form>
+  </div>
+
+  <div id="app" class="app" hidden>
+    <div class="layout">
+      <nav id="sidebar" class="sidebar" aria-label="Sections"></nav>
+      <div class="main">
+        <header class="topbar">
+          <h1 id="title">To-do</h1>
+          <span id="live" class="live" title="Connecting…" aria-label="Connecting…"></span>
+          <button id="menu-button" class="icon-button" aria-label="Menu" aria-haspopup="true">⋯</button>
+        </header>
+        <form id="add-form" class="add-form" autocomplete="off">
+          <label for="add-text" class="visually-hidden">New item</label>
+          <input id="add-text" placeholder="Add an item…" enterkeyhint="done">
+          <label for="add-section" class="visually-hidden">Section</label>
+          <select id="add-section"></select>
+          <button type="submit" class="primary" aria-label="Add">Add</button>
+        </form>
+        <main id="sections" class="sections"></main>
+      </div>
+    </div>
+  </div>
+
+  <div id="sheet" class="sheet" hidden>
+    <div class="sheet-backdrop" data-close></div>
+    <div class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+      <h2 id="sheet-title"></h2>
+      <div id="sheet-body"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

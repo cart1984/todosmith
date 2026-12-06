@@ -1,0 +1,50 @@
+# todosmith in a container. Use this file as it is: your settings go into `.env` next to it, and changes of your own
+# into a `compose.override.yaml`, which Compose merges in. The README's "Running it in Docker" walks through it:
+#
+#   echo "TODOSMITH_DATA_DIR=/path/to/your/todo" > .env    # the list's folder (a git repository)
+#   echo "TODOSMITH_TOKEN=$(openssl rand -hex 32)" >> .env
+#   echo "TODOSMITH_BIND=<this machine's address on your devices' network>" >> .env
+#   echo "TZ=America/New_York" >> .env                      # your time zone: the day stamped on done items
+#   echo "GIT_NAME=Your Name" >> .env && echo "GIT_EMAIL=you@example.com" >> .env
+#   chmod 600 .env
+#   docker compose build
+#   docker compose run --rm todosmith init                  # once, if the folder has no list yet
+#   docker compose up -d
+#
+# Open http://<TODOSMITH_BIND>:8769/ in a browser and sign in with the token. Agents connect to
+# http://<TODOSMITH_BIND>:8769/mcp with "Authorization: Bearer <token>".
+# TODOSMITH_BIND is this machine's own address on the network your devices use (at home, or the one your VPN routes
+# them to), not the devices' addresses. For this machine only, 127.0.0.1. Binding limits the network, not the
+# devices on it: keep the token secret.
+services:
+  todosmith:
+    build: .
+    image: todosmith:latest
+    restart: unless-stopped
+    environment:
+      TODOSMITH_TOKEN: ${TODOSMITH_TOKEN:?set TODOSMITH_TOKEN in .env}
+      TODOSMITH_PORT: ${TODOSMITH_PORT:-8769}
+      TODOSMITH_GIT_SYNC: ${TODOSMITH_GIT_SYNC:-true}
+      TODOSMITH_PUSH_DELAY: ${TODOSMITH_PUSH_DELAY:-60}
+      # Who the container's commits are by: it doesn't see your git config.
+      GIT_AUTHOR_NAME: ${GIT_NAME:-todosmith}
+      GIT_AUTHOR_EMAIL: ${GIT_EMAIL:-todosmith@localhost}
+      GIT_COMMITTER_NAME: ${GIT_NAME:-todosmith}
+      GIT_COMMITTER_EMAIL: ${GIT_EMAIL:-todosmith@localhost}
+      TZ: ${TZ:-Etc/UTC}
+    ports:
+      # Required: publish on one address only, never on every interface (which can include a public one).
+      - "${TODOSMITH_BIND:?set TODOSMITH_BIND in .env to this machine's address on your devices' network}:${TODOSMITH_PORT:-8769}:${TODOSMITH_PORT:-8769}"
+    volumes:
+      # The list's folder, a git repository. Writable: every change is written and committed here.
+      - ${TODOSMITH_DATA_DIR:?set TODOSMITH_DATA_DIR in .env to the list's folder on this machine}:/data
+      # SSH key for pushing to the list's remote, read-only (gitignored). Leave the folder empty without a remote.
+      - ./ssh:/home/todosmith/.ssh:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 256m

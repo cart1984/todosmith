@@ -1,0 +1,19 @@
+__pycache__/
+*.py[cod]
+.venv/
+dist/
+build/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+test-results/
+.DS_Store
+
+# Your own Docker setup and secrets
+.env
+compose.override.yaml
+ssh/
+
+# Notes kept during review, not part of the project
+REVIEW-NOTES.md

@@ -1,0 +1,14 @@
+.git
+.github
+.venv
+**/__pycache__
+.pytest_cache
+.ruff_cache
+dist
+tests
+docs
+scripts
+.env
+compose.override.yaml
+ssh
+REVIEW-NOTES.md
