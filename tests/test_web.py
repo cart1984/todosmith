@@ -15,6 +15,7 @@ from todosmith.web import COOKIE, build_app, check_token
 
 TOKEN = "t" * 40
 BEARER = {"authorization": f"Bearer {TOKEN}"}
+LOCAL = "http://127.0.0.1:8769"
 
 
 @pytest.fixture
@@ -24,7 +25,7 @@ def service(make_store: Callable[..., Store]) -> TodoService:
 
 @pytest.fixture
 def client(service: TodoService) -> Iterator[TestClient]:
-    with TestClient(build_app(service, TOKEN, build_server(service)), base_url="http://127.0.0.1:8769") as c:
+    with TestClient(build_app(service, TOKEN, build_server(service)), base_url=LOCAL) as c:
         yield c
 
 
@@ -133,7 +134,7 @@ def test_status(client: TestClient, service: TodoService) -> None:
 
 def test_events_start_with_the_current_version(service: TodoService) -> None:
     app = build_app(service, TOKEN, build_server(service))
-    with TestClient(app) as c, c.stream("GET", "/api/events", headers=BEARER) as r:
+    with TestClient(app, base_url=LOCAL) as c, c.stream("GET", "/api/events", headers=BEARER) as r:
         assert r.headers["content-type"].startswith("text/event-stream")
         lines = r.iter_lines()
         assert next(lines) == "event: version"
@@ -154,7 +155,7 @@ def test_mcp_over_http(client: TestClient) -> None:
 
 
 def test_no_auth_on_loopback(service: TodoService) -> None:
-    with TestClient(build_app(service, None, build_server(service))) as c:
+    with TestClient(build_app(service, None, build_server(service)), base_url=LOCAL) as c:
         assert c.get("/api/whoami").json() == {"signed_in": True, "auth": False}
         assert c.get("/api/list").status_code == 200
 

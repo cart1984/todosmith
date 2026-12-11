@@ -67,6 +67,7 @@ There are two ways to run todosmith; you can use both on the same list, but not 
 | For | A server or an always-on machine that your phone, browsers and agents reach over the network | Just this computer: agents start mcplate themselves |
 | Agents talk to it over | HTTP with a Bearer token | stdio (`mcplate`), or HTTP if you also run `todosmith serve` |
 | Web app | Yes | With `todosmith serve` |
+| HTTPS | Add `compose.https.yaml` ([HTTPS](#https)) | Only through a proxy of your own ([HTTPS](#https)) |
 
 ### A. In Docker
 
@@ -125,7 +126,7 @@ That gives you two commands: `mcplate` (the MCP server over stdio, for agents to
 claude mcp add --scope user --transport http todo http://<host>:8769/mcp --header "Authorization: Bearer <token>"
 ```
 
-Other clients that support remote (Streamable HTTP) servers take the same URL and header; for a client that only speaks stdio, bridge it with [`mcp-remote`](https://www.npmjs.com/package/mcp-remote).
+With [HTTPS](#https), the URL starts with `https://` and has the HTTPS name. Other clients that support remote (Streamable HTTP) servers take the same URL and header; for a client that only speaks stdio, bridge it with [`mcp-remote`](https://www.npmjs.com/package/mcp-remote).
 
 **Over stdio** (on the machine with the list): the client starts `mcplate`. Claude Code:
 
@@ -147,6 +148,105 @@ Use one way per list: if a todosmith server (in Docker or elsewhere) runs it, co
 
 One todosmith serves one list, on purpose: a work list and a home list are two folders, two instances, two tokens, never mixed. Give each its own port (`TODOSMITH_PORT`) and, in Docker, its own Compose project (`COMPOSE_PROJECT_NAME`).
 
+## HTTPS
+
+Over plain HTTP, the token and your list travel unencrypted, and browsers treat the web app as an ordinary page: Chrome, Edge and others only install it as an app (its own window, its own icon) from an HTTPS address. todosmith itself speaks plain HTTP; HTTPS comes from [Caddy](https://caddyserver.com), a small web server that sits in front of it, gets and renews certificates by itself, and passes each request on.
+
+| Where you use todosmith | What to do |
+|---|---|
+| Only on this computer | Nothing: `http://localhost:8769` already counts as secure, and installs as an app on this computer |
+| From other devices | [Switch on `compose.https.yaml`](#https-in-docker): Caddy in its own container |
+| Next to other web services on the same server, or you already run Caddy | [One Caddy for all of them](#one-caddy-shared-with-other-services) |
+| You already run nginx, Traefik or Tailscale | [Your own proxy](#your-own-proxy) |
+
+**The certificate.** A browser accepts an HTTPS address only with a certificate for that name, signed by someone it trusts. There are three ways to get one, and each setup below can use any of them:
+
+- **Caddy's own certificate authority** (`internal`): no domain needed, and it works for an IP address too. Each device trusts Caddy's root certificate once, [by hand](#trusting-caddys-root-certificate). Good for a few devices of your own, or to try it out.
+- **Your own certificate** (`files`), e.g. from your company's IT department: computers they manage trust it already.
+- **Let's Encrypt** (`letsencrypt`): trusted by every device, free, renewed automatically. You need a domain (or a free [DuckDNS](https://www.duckdns.org) name) at a DNS provider with an API: Caddy proves the name is yours by creating a DNS record, so the server never has to be reachable from the internet. Certificates are public record ([certificate transparency](https://certificate.transparency.dev)): anyone can see that `todo.example.com` exists, though not reach it, so don't put anything private into the name.
+
+### HTTPS in Docker
+
+`compose.https.yaml` adds Caddy to the Docker setup. Caddy takes over todosmith's address and port, so `http://<address>:8769` becomes `https://<name>:8769` (plain HTTP there is redirected), and todosmith's own port is no longer published. Add to your `.env`:
+
+```bash
+COMPOSE_FILE=compose.yaml:compose.https.yaml    # Windows: ; instead of :, and add your compose.override.yaml if you have one
+TODOSMITH_HTTPS_NAME=todo.example.com           # the name your devices use, or this machine's IP address
+TODOSMITH_HTTPS_CERTS=internal                  # internal, files or letsencrypt
+```
+
+Then `docker compose build && docker compose up -d`; `docker compose ps` shows both containers healthy. The name must lead to this machine on your devices' network: an entry in your router's or your network's DNS, a hosts file, or simply the IP address. If something's wrong, `docker compose logs caddy` says what.
+
+- **`internal`:** copy the root certificate out, then [trust it on each device](#trusting-caddys-root-certificate): `docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt todosmith-root.crt`. It lasts about ten years; keep the `caddy-data` volume, or devices must trust a new one.
+- **`files`:** put `cert.pem` (the certificate with its chain) and `key.pem` into a `certs` folder next to `compose.yaml`, readable by uid 1000 (`sudo chown -R 1000 certs && chmod 600 certs/key.pem`). Replace them before they expire and restart Caddy (`docker compose restart caddy`).
+- **`letsencrypt`:** set your DNS provider and an API token that may change the domain's DNS records:
+
+  ```bash
+  TODOSMITH_HTTPS_DNS=cloudflare               # or duckdns, …: a module from github.com/caddy-dns
+  TODOSMITH_HTTPS_DNS_TOKEN=<API token>
+  TODOSMITH_HTTPS_ACME_CA=https://acme-staging-v02.api.letsencrypt.org/directory   # try it first (untrusted test certificates), then remove
+  ```
+
+  `docker compose build` then builds Caddy with that provider's add-on (once, a minute or so). This works for providers that take a single API token (Cloudflare, DuckDNS, deSEC, DigitalOcean, Hetzner and others); for one that needs more, write your own `tls` line in a copy of `caddy/Caddyfile`, mounted over the original in your `compose.override.yaml`.
+
+**At work,** on a network you don't control: a certificate from your IT department (`files`) is trusted by your work computers already; otherwise `internal`, with the root certificate trusted on the few computers you use. Before you start, check that another computer can reach this machine's port at all (company firewalls often block incoming connections): open `http://<address>:8769` there.
+
+### One Caddy shared with other services
+
+`compose.https.yaml` gives todosmith a Caddy of its own, on todosmith's port. If the server also runs other web services, one Caddy in front of all of them is tidier: one place for certificates and the DNS token, and addresses without a port (`https://todo.example.com`). The same goes if you already run Caddy. That Caddy lives in its own folder, outside todosmith's, and reaches todosmith over a Docker network both join:
+
+```bash
+docker network create proxy
+```
+
+In todosmith's folder, leave `compose.https.yaml` out and add a `compose.override.yaml`:
+
+```yaml
+services:
+  todosmith:
+    ports: !reset []                      # only Caddy reaches it
+    networks: [default, proxy]
+    environment:
+      TODOSMITH_PUBLIC_URL: https://todo.example.com
+      TODOSMITH_TRUSTED_PROXIES: "*"      # believe Caddy's X-Forwarded-* headers
+networks:
+  proxy:
+    external: true
+```
+
+And in Caddy's own folder, a `compose.yaml` that joins the same network and publishes ports 443 (and 80, for redirects), and a `Caddyfile` with a site for todosmith next to those of your other services:
+
+```
+todo.example.com {
+	tls {
+		dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+	}
+	reverse_proxy todosmith:8769
+}
+```
+
+For the DNS provider's add-on, todosmith's [`caddy/Dockerfile`](caddy/Dockerfile) builds the official image with it, without todosmith's own settings check (`docker build --target base-with-dns --build-arg CADDY_DNS=cloudflare -t caddy-cloudflare caddy`), or see [Caddy's instructions](https://caddyserver.com/docs/build).
+
+### Your own proxy
+
+Any other proxy works too (nginx, Traefik, `tailscale serve`), if it passes on the `Host` the browser sent and says HTTPS with `X-Forwarded-Proto` (nginx needs `proxy_set_header` lines for both), passes everything at the root of one address, and doesn't buffer the live updates (`/api/events`). Set `TODOSMITH_PUBLIC_URL` to the address you type into the browser and, if the proxy isn't on the same machine, `TODOSMITH_TRUSTED_PROXIES` to its address; keep todosmith's own port reachable only by the proxy.
+
+**On the internet:** all of this is meant for your own network, reached from outside through a VPN (WireGuard, Tailscale). If you make todosmith reachable from the internet (a port forward, Cloudflare Tunnel, Tailscale Funnel), HTTPS keeps the token from being read on the way, but anyone can try to guess it: use a long random one, and prefer the VPN.
+
+### Trusting Caddy's root certificate
+
+With `internal`, every device that opens todosmith must trust Caddy's root certificate (`todosmith-root.crt` above) once. These are each system's usual steps; they haven't all been tried with todosmith:
+
+- **macOS:** `sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain todosmith-root.crt`, or open it in Keychain Access and set it to Always Trust.
+- **Windows:** `certutil -addstore -f Root todosmith-root.crt` in an administrator's terminal, or open it and install it for the Local Machine into Trusted Root Certification Authorities.
+- **Linux:** `sudo cp todosmith-root.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates` (Debian, Ubuntu); Chrome and Firefox on Linux keep their own list: import it in their certificate settings.
+- **Android:** in Settings, search for "CA certificate" and install the file from there (the menus differ between phone makers). Browsers trust it; most other apps don't.
+- **iPhone, iPad:** open the file to install it as a profile, then turn it on under Settings → General → About → Certificate Trust Settings.
+- **Firefox** (Windows, macOS): it trusts what the system trusts once `security.enterprise_roots.enabled` is `true` in `about:config`.
+- **Claude Code and other Node.js programs** use their own list: `export NODE_EXTRA_CA_CERTS=/path/to/todosmith-root.crt` before starting them. Python programs: `SSL_CERT_FILE` or, with `requests`, `REQUESTS_CA_BUNDLE`.
+
+Agents then connect to `https://<name>:8769/mcp` instead of `http://…`, with the same token.
+
 ## The web app
 
 <p>
@@ -165,7 +265,7 @@ Open `http://<host>:8769/` in any browser and sign in with the token once.
 - **Archive** isn't shown: it only grows, and it's out of the way in the file. Archive single items from their menu, or everything in Done from Done's menu (Move all to Archive). To bring one back, edit the file or ask an agent.
 - Light and dark follow your system.
 
-On a phone, "Add to Home screen" puts it on your home screen with its own icon. Over plain HTTP, Chrome opens it as a browser tab; to get a full-screen app without setting up HTTPS, add the address under `chrome://flags/#unsafely-treat-insecure-origin-as-secure` on the phone.
+**Install it as an app** (its own window and icon, on a phone full screen): over [HTTPS](#https), your browser offers to install it (Chrome and Edge: Install app, or Add to Home screen on a phone). Over plain HTTP, Add to Home screen only adds a shortcut that opens a browser tab; to get the app without HTTPS on one device, add the address under `chrome://flags/#unsafely-treat-insecure-origin-as-secure` (Edge: `edge://flags/#unsafely-treat-insecure-origin-as-secure`) there.
 
 ## mcplate: the list for agents
 
@@ -251,9 +351,11 @@ The remote can be anything git can push to without a prompt: a private GitHub re
 
 **Signing in.** There are no accounts, just the one token (`TODOSMITH_TOKEN`, at least 32 characters, e.g. `openssl rand -hex 32`). The web app asks for it once per device and keeps a cookie for 400 days, the longest browsers allow. The cookie holds a value derived from the token, not the token itself; it opens the web app and its API but not `/mcp`. A new token signs every device out. Changes have to be sent as JSON and the cookie is `SameSite=Strict`, so another website can't change your list through your browser.
 
-A token is required unless the server listens on a loopback address only and you pass `--no-auth`.
+A token is required unless the server listens on a loopback address only and you pass `--no-auth`. Such a server is for this computer only: it refuses requests that a proxy forwarded (they carry `X-Forwarded-For` or a similar header), and doesn't start with `TODOSMITH_PUBLIC_URL`.
 
-**Plain HTTP.** The token and the list travel unencrypted. That's fine on your own network and through a VPN (WireGuard, Tailscale); don't expose the port to the internet. If you want HTTPS, put a TLS proxy in front (Caddy, for example).
+**Names.** The server only answers requests addressed to a name it knows: its IP addresses, `localhost`, and the addresses in `TODOSMITH_PUBLIC_URL`. Any other name gets `421` with a hint. This stops a malicious web page from reaching the server through a name of its own ("DNS rebinding"), which matters most with `--no-auth`. If you reach the server by a name, such as `http://nas.local:8769` or through a proxy at `https://todo.example.com`, add that address to `TODOSMITH_PUBLIC_URL` (several are separated by commas). Requests from web pages (with an `Origin` header) must come from the server's own address, one of those names, or this machine.
+
+**Plain HTTP.** The server itself speaks plain HTTP: the token and the list travel unencrypted. That's fine on this computer, and on your own network or through a VPN (WireGuard, Tailscale) if you trust everything on it; elsewhere, and to install the web app as an app, put [HTTPS](#https) in front.
 
 ### The API
 
@@ -290,6 +392,8 @@ All settings are environment variables:
 | `TODOSMITH_FILE` | `todo.md` | The list's file in that folder |
 | `TODOSMITH_TOKEN` | (none) | The token for the web app's sign-in, the API and `/mcp`; at least 32 characters |
 | `TODOSMITH_PORT` | `8769` | HTTP port |
+| `TODOSMITH_PUBLIC_URL` | (none) | The addresses the server is reached at by name, e.g. through a proxy: `https://todo.example.com`, comma-separated. IP addresses and `localhost` always work. `--public-url` |
+| `TODOSMITH_TRUSTED_PROXIES` | `127.0.0.1` | Proxies whose `X-Forwarded-For` and `X-Forwarded-Proto` headers are believed: IP addresses or networks (`172.16.0.0/12`), comma-separated, or `*`. `--trusted-proxies` |
 | `TODOSMITH_TIMEZONE` | `TZ`, else the system's | IANA time zone for the day stamped on done items |
 | `TODOSMITH_DONE_SECTION` | `Done` | The name of the Done section |
 | `TODOSMITH_ARCHIVE_SECTION` | `Archive` | The name of the Archive section |
@@ -301,6 +405,11 @@ All settings are environment variables:
 | `TODOSMITH_NOTE_WIDTH` | `120` | The same for long note lines |
 | `TODOSMITH_BIND` | (required in Docker) | The address `compose.yaml` publishes the port on |
 | `TODOSMITH_DATA_DIR` | (required in Docker) | The list's folder on the host, for `compose.yaml` |
+| `TODOSMITH_HTTPS_NAME` | (required with `compose.https.yaml`) | The name (or IP address) your devices reach todosmith at over HTTPS |
+| `TODOSMITH_HTTPS_CERTS` | `internal` | Where the certificate comes from: `internal`, `files` or `letsencrypt` ([HTTPS](#https)) |
+| `TODOSMITH_HTTPS_DNS` | (none) | `letsencrypt`: your DNS provider, a module from `github.com/caddy-dns` (e.g. `cloudflare`, `duckdns`) |
+| `TODOSMITH_HTTPS_DNS_TOKEN` | (none) | `letsencrypt`: the provider's API token |
+| `TODOSMITH_HTTPS_ACME_CA` | Let's Encrypt | `letsencrypt`: the certificate authority's directory URL, e.g. Let's Encrypt's staging to try it |
 
 ## Development
 
@@ -319,6 +428,12 @@ The web app is plain HTML, CSS and JavaScript in `src/todosmith/static/`, withou
 uv run playwright install chromium   # once
 uv run pytest -m browser             # add --headed to watch
 uv run pytest -m browser -k test_readme_screenshots --readme-shots=docs   # the screenshots in this README
+```
+
+The HTTPS setup's tests (`tests/https/`) run `compose.https.yaml` for real, under their own Compose project and image names, so a todosmith you run is safe: certificates from all three sources, Caddy passing everything on, the settings check, and Chromium's verdict on installing the web app. They need Docker, curl and openssl:
+
+```bash
+uv run pytest -m docker
 ```
 
 `scripts/icons.py` draws the PNG app icons.

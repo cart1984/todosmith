@@ -15,7 +15,8 @@
 # http://<TODOSMITH_BIND>:8769/mcp with "Authorization: Bearer <token>".
 # TODOSMITH_BIND is this machine's own address on the network your devices use (at home, or the one your VPN routes
 # them to), not the devices' addresses. For this machine only, 127.0.0.1. Binding limits the network, not the
-# devices on it: keep the token secret.
+# devices on it: keep the token secret. To reach it by a name rather than the address (`http://nas.local:8769`), add
+# that address to TODOSMITH_PUBLIC_URL; the server answers only to names it knows. For HTTPS, add compose.https.yaml.
 services:
   todosmith:
     build: .
@@ -24,6 +25,8 @@ services:
     environment:
       TODOSMITH_TOKEN: ${TODOSMITH_TOKEN:?set TODOSMITH_TOKEN in .env}
       TODOSMITH_PORT: ${TODOSMITH_PORT:-8769}
+      TODOSMITH_PUBLIC_URL: ${TODOSMITH_PUBLIC_URL:-}
+      TODOSMITH_TRUSTED_PROXIES: ${TODOSMITH_TRUSTED_PROXIES:-127.0.0.1}
       TODOSMITH_GIT_SYNC: ${TODOSMITH_GIT_SYNC:-true}
       TODOSMITH_PUSH_DELAY: ${TODOSMITH_PUSH_DELAY:-60}
       # Who the container's commits are by: it doesn't see your git config.

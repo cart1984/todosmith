@@ -45,5 +45,8 @@ typeCheckingMode = "standard"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra -m 'not browser'"  # the browser tests: `pytest -m browser`
-markers = ["browser: drives the web app in Chromium (Playwright); run with `pytest -m browser`"]
+addopts = "-ra -m 'not browser and not docker'"  # the browser tests: `pytest -m browser`; HTTPS in Docker: `-m docker`
+markers = [
+    "browser: drives the web app in Chromium (Playwright); run with `pytest -m browser`",
+    "docker: runs the HTTPS setup (compose.https.yaml) in Docker; run with `pytest -m docker`",
+]

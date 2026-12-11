@@ -7,6 +7,9 @@ Paths:
   /mcp            mcplate: a Bearer token only
   /healthz        open: 200 while the list can be read
 
+Every request, on every path, must be addressed to a name the server knows (see hosts.py): IP addresses, localhost,
+and the names in TODOSMITH_PUBLIC_URL, the addresses a proxy in front or your network's DNS reaches it at.
+
 Signing in: the web app asks for the token once per device and gets a long-lived cookie in exchange. The cookie
 holds a value derived from the token, not the token itself, and changing the token signs every device out. Changes
 need a JSON body, which a form on another site can't send, and the cookie is SameSite=Strict.
@@ -27,6 +30,7 @@ from typing import Any
 
 import anyio
 from mcp.server.mcpserver import MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
@@ -35,6 +39,7 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from todosmith import __version__
+from todosmith.hosts import HostCheck, Hosts, PublicUrl, proxy_header
 from todosmith.model import ListError, NotFound
 from todosmith.service import Result, TodoService
 from todosmith.store import StoreError
@@ -48,11 +53,17 @@ COOKIE = "todosmith_session"
 COOKIE_DAYS = 400  # the longest browsers keep a cookie
 HEARTBEAT_SECONDS = 20.0
 MCP_PATH = "/mcp"
+PUBLIC_URL_SETTING = "TODOSMITH_PUBLIC_URL"
 
 
-def check_token(host: str, token: str | None, allow_no_auth: bool) -> None:
+def check_token(host: str, token: str | None, allow_no_auth: bool, public_urls: tuple[PublicUrl, ...] = ()) -> None:
     if token is None:
         if host in LOOPBACK and allow_no_auth:
+            if public_urls:
+                raise ValueError(
+                    f"--no-auth doesn't go with {PUBLIC_URL_SETTING}: a proxy in front would make the list "
+                    "reachable without a token. Set TODOSMITH_TOKEN."
+                )
             return
         raise ValueError(
             "HTTP needs a token: set TODOSMITH_TOKEN (e.g. `openssl rand -hex 32`). Only on a loopback address can "
@@ -98,8 +109,11 @@ def _error(status: int, message: str) -> JSONResponse:
     return JSONResponse({"error": message}, status_code=status)
 
 
-def build_app(service: TodoService, token: str | None, mcp_server: MCPServer, host: str = "127.0.0.1") -> Dispatcher:
+def build_app(
+    service: TodoService, token: str | None, mcp_server: MCPServer, public_urls: tuple[PublicUrl, ...] = ()
+) -> Dispatcher:
     auth = Auth(token)
+    hosts = Hosts(public_urls, PUBLIC_URL_SETTING)
     closing = Flag()  # set when the server stops, so open live-update streams end right away
     settings = service.settings
 
@@ -197,7 +211,9 @@ def build_app(service: TodoService, token: str | None, mcp_server: MCPServer, ho
                 max_age=COOKIE_DAYS * 86400,
                 httponly=True,
                 samesite="strict",
-                secure=request.url.scheme == "https",
+                # HTTPS: the request says so (directly, or a trusted proxy's X-Forwarded-Proto), or it came in
+                # through one of the public HTTPS addresses.
+                secure=request.url.scheme == "https" or hosts.is_https_name(request.headers.get("host", "")),
             )
         return response
 
@@ -318,8 +334,13 @@ def build_app(service: TodoService, token: str | None, mcp_server: MCPServer, ho
     static = StaticFiles(directory=str(files("todosmith") / "static"), html=True)
     web = Starlette(routes=routes)
     web.mount("/", static)
-    mcp_app = mcp_server.streamable_http_app(streamable_http_path=MCP_PATH, host=host)
-    return Dispatcher(web, mcp_app, auth, closing)
+    # The SDK's own Host/Origin check covers /mcp only, and only on a loopback address; HostCheck covers the whole
+    # server, so it's switched off here.
+    mcp_app = mcp_server.streamable_http_app(
+        streamable_http_path=MCP_PATH,
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+    )
+    return Dispatcher(web, mcp_app, auth, closing, hosts)
 
 
 class Flag:
@@ -338,18 +359,29 @@ class Flag:
 
 
 class Dispatcher:
-    """`/mcp` to mcplate (Bearer token only), everything else to the web app. Lifespan events go to mcplate, whose
-    session manager needs them."""
+    """Every request through the HostCheck first; then `/mcp` to mcplate (Bearer token only), everything else to the
+    web app. Lifespan events go to mcplate, whose session manager needs them."""
 
-    def __init__(self, web: ASGIApp, mcp_app: ASGIApp, auth: Auth, closing: Flag) -> None:
+    def __init__(self, web: ASGIApp, mcp_app: ASGIApp, auth: Auth, closing: Flag, hosts: Hosts) -> None:
         self.web = web
         self.mcp = mcp_app
         self.auth = auth
         self.closing = closing
+        self.checked = HostCheck(self.route, hosts)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "lifespan":
             await self.mcp(scope, receive, send)
+            return
+        await self.checked(scope, receive, send)
+
+    async def route(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if not self.auth.required and (header := proxy_header(scope)):
+            message = (
+                f"This server runs without a token (--no-auth), for this machine only, and doesn't answer through a "
+                f"proxy (the request has {header}). Set TODOSMITH_TOKEN to put a proxy in front."
+            )
+            await JSONResponse({"error": message}, status_code=403)(scope, receive, send)
             return
         path = scope.get("path", "")
         if path == MCP_PATH or path.startswith(MCP_PATH + "/"):
@@ -363,7 +395,9 @@ class Dispatcher:
         await self.web(scope, receive, send)
 
 
-def serve_http(app: Dispatcher, host: str, port: int) -> None:
+def serve_http(app: Dispatcher, host: str, port: int, trusted_proxies: list[str] | None = None) -> None:
+    """`trusted_proxies`: the addresses whose X-Forwarded-For/-Proto headers are believed (default 127.0.0.1), so
+    the log shows the real client and a request that came in over HTTPS counts as such."""
     import uvicorn
 
     class Server(uvicorn.Server):
@@ -371,6 +405,14 @@ def serve_http(app: Dispatcher, host: str, port: int) -> None:
             app.closing.set()  # end the live-update streams, so the server stops at once
             super().handle_exit(sig, frame)  # type: ignore[arg-type]
 
-    config = uvicorn.Config(app, host=host, port=port, log_level="info", timeout_graceful_shutdown=5)
+    config = uvicorn.Config(
+        app,
+        host=host,
+        port=port,
+        log_level="info",
+        timeout_graceful_shutdown=5,
+        proxy_headers=True,
+        forwarded_allow_ips=trusted_proxies or ["127.0.0.1"],
+    )
     with contextlib.suppress(KeyboardInterrupt):
         Server(config).run()

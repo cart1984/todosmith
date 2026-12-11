@@ -14,6 +14,7 @@ test-results/
 .env
 compose.override.yaml
 ssh/
+certs/
 
 # Notes kept during review, not part of the project
 REVIEW-NOTES.md

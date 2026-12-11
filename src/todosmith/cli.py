@@ -5,6 +5,7 @@ the same way. The most important:
   TODOSMITH_DATA      the list's folder, a git repository (default ~/todo)
   TODOSMITH_TOKEN     Bearer token for the HTTP server and the web app's sign-in
   TODOSMITH_TIMEZONE  IANA time zone for the day stamped on done items (default: $TZ, else this machine's)
+  TODOSMITH_PUBLIC_URL  the addresses a proxy in front (or your DNS) reaches the server at, e.g. https://todo.example.com
 """
 
 from __future__ import annotations
@@ -50,16 +51,19 @@ def cmd_mcp(_: argparse.Namespace) -> int:
 
 def cmd_serve(args: argparse.Namespace) -> int:
     """The web app, its API and mcplate over HTTP."""
+    from todosmith.hosts import check_trusted_proxies, parse_public_urls
     from todosmith.mcplate import build_server
-    from todosmith.web import build_app, check_token, serve_http
+    from todosmith.web import PUBLIC_URL_SETTING, build_app, check_token, serve_http
 
     token = os.environ.get("TODOSMITH_TOKEN") or None
-    check_token(args.host, token, args.no_auth)
+    public_urls = parse_public_urls(args.public_url or os.environ.get(PUBLIC_URL_SETTING, ""), PUBLIC_URL_SETTING)
+    trusted = check_trusted_proxies(args.trusted_proxies, "TODOSMITH_TRUSTED_PROXIES")
+    check_token(args.host, token, args.no_auth, public_urls)
     service = open_service()
-    app = build_app(service, token, build_server(service), args.host)
+    app = build_app(service, token, build_server(service), public_urls)
     service.store.start()
     try:
-        serve_http(app, args.host, args.port)
+        serve_http(app, args.host, args.port, trusted)
     finally:
         service.store.close()
     return 0
@@ -89,6 +93,20 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"default: $TODOSMITH_PORT or {DEFAULT_PORT}",
     )
     serve.add_argument("--no-auth", action="store_true", help="allow no token, on a loopback address only")
+    serve.add_argument(
+        "--public-url",
+        action="append",
+        metavar="URL",
+        help="an address the server is reached at besides its IP and localhost, e.g. through a proxy: "
+        "https://todo.example.com (repeat for several; default: $TODOSMITH_PUBLIC_URL, comma-separated)",
+    )
+    serve.add_argument(
+        "--trusted-proxies",
+        default=os.environ.get("TODOSMITH_TRUSTED_PROXIES") or "127.0.0.1",
+        metavar="ADDRESSES",
+        help="proxies whose X-Forwarded-For/-Proto headers are believed: IPs or networks, comma-separated, or * "
+        "(default: $TODOSMITH_TRUSTED_PROXIES or 127.0.0.1)",
+    )
     serve.set_defaults(func=cmd_serve)
 
     mcp = sub.add_parser("mcp", help="run mcplate, the MCP server, over stdio (what `mcplate` runs)")
