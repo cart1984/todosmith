@@ -1,6 +1,6 @@
 [project]
 name = "todosmith"
-version = "0.1.0"
+version = "0.2.0"
 description = "A to-do list in one Markdown file, with a web app for your phone and browser and an MCP server (mcplate) for your agents."
 readme = "README.md"
 authors = [{ name = "cart1984" }]
