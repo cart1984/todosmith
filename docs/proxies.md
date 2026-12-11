@@ -4,7 +4,7 @@ The [README](../README.md#https)'s `compose.https.yaml` gives todosmith a Caddy 
 
 ## One Caddy shared with other services
 
-If the server also runs other web services, one Caddy in front of all of them is tidier: one place for certificates and the DNS token, and addresses without a port (`https://todo.example.com`). The same goes if you already run Caddy. That Caddy lives in its own folder, outside todosmith's, and reaches todosmith over a Docker network both join:
+If the server also runs other web services, one Caddy in front of all of them is tidier: one place for certificates and the DNS token, and addresses without a port (`https://todo.example.com`). The same goes if you already run Caddy. That Caddy lives in its own folder, outside todosmith's, and reaches todosmith over a Docker network both join. (One Caddy in front of todosmith and other services was tried all in one compose file, with Caddy's own certificate authority; the separate folder below is the same idea, untried as written.)
 
 ```bash
 docker network create proxy
